@@ -8,6 +8,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 
 import { query } from '../db/client';
+import { PROSPECT_STAGES } from '../lib/funnel';
 import { ok } from '../lib/response';
 
 const router = Router();
@@ -19,25 +20,15 @@ router.get(
       const funnel = await query(
         `
         SELECT
-          COUNT(*) FILTER (WHERE p.status = 'DISCOVERED')     AS discovered,
-          COUNT(*) FILTER (WHERE p.status = 'ENRICHED')       AS enriched,
-          COUNT(*) FILTER (WHERE p.status = 'CONTACTED')      AS contacted,
-          COUNT(*) FILTER (WHERE p.status = 'REPLIED')        AS replied,
-          COUNT(*) FILTER (WHERE p.status = 'MEETING_BOOKED') AS meeting_booked
-        FROM prospects p
-        JOIN campaigns c ON c.id = p.campaign_id
+          COUNT(*)                                 AS discovered,
+          COUNT(*) FILTER (WHERE s.enriched)       AS enriched,
+          COUNT(*) FILTER (WHERE s.contacted)      AS contacted,
+          COUNT(*) FILTER (WHERE s.opened)         AS opened,
+          COUNT(*) FILTER (WHERE s.replied)        AS replied,
+          COUNT(*) FILTER (WHERE s.meeting_booked) AS meeting_booked
+        FROM (${PROSPECT_STAGES}) s
+        JOIN campaigns c ON c.id = s.campaign_id
         WHERE c.status = 'ACTIVE'
-        `,
-      );
-
-      const opened = await query<{ opened: string }>(
-        `
-        SELECT COUNT(*)::text AS opened
-        FROM messages m
-        JOIN campaigns c ON c.id = m.campaign_id
-        WHERE c.status = 'ACTIVE'
-          AND m.direction = 'outbound'
-          AND m.status IN ('OPENED','REPLIED')
         `,
       );
 
@@ -45,10 +36,7 @@ router.get(
       const pitch = await query(`SELECT * FROM pitch_performance`);
 
       return ok(res, {
-        funnel: {
-          ...(funnel.rows[0] ?? {}),
-          opened: Number(opened.rows[0]?.opened ?? 0),
-        },
+        funnel: funnel.rows[0] ?? {},
         channel_performance: channel.rows,
         pitch_performance: pitch.rows,
       });
@@ -86,10 +74,10 @@ router.get(
           SELECT
             campaign_id,
             COUNT(*) AS total_prospects,
-            COUNT(*) FILTER (WHERE status = 'CONTACTED')      AS contacted,
-            COUNT(*) FILTER (WHERE status = 'REPLIED')        AS replied,
-            COUNT(*) FILTER (WHERE status = 'MEETING_BOOKED') AS meetings
-          FROM prospects
+            COUNT(*) FILTER (WHERE contacted)      AS contacted,
+            COUNT(*) FILTER (WHERE replied)        AS replied,
+            COUNT(*) FILTER (WHERE meeting_booked) AS meetings
+          FROM (${PROSPECT_STAGES}) s
           GROUP BY campaign_id
         ) p ON p.campaign_id = c.id
         ORDER BY c.created_at DESC

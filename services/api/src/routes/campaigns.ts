@@ -23,6 +23,7 @@ import { query, withTransaction } from '../db/client';
 import { env } from '../env';
 import { ApiError } from '../lib/errors';
 import { assertCanLaunch } from '../lib/quota';
+import { PROSPECT_STAGES } from '../lib/funnel';
 import { assertEmailVerified } from '../lib/sessionState';
 import { planCampaign, type CampaignPlan } from '../lib/campaignPlanner';
 import {
@@ -490,10 +491,10 @@ router.get(
           SELECT
             campaign_id,
             COUNT(*) AS total_prospects,
-            COUNT(*) FILTER (WHERE status = 'CONTACTED')      AS contacted,
-            COUNT(*) FILTER (WHERE status = 'REPLIED')        AS replied,
-            COUNT(*) FILTER (WHERE status = 'MEETING_BOOKED') AS meeting_booked
-          FROM prospects
+            COUNT(*) FILTER (WHERE contacted)      AS contacted,
+            COUNT(*) FILTER (WHERE replied)        AS replied,
+            COUNT(*) FILTER (WHERE meeting_booked) AS meeting_booked
+          FROM (${PROSPECT_STAGES}) s
           GROUP BY campaign_id
         ) p ON p.campaign_id = c.id
         LEFT JOIN (
@@ -596,13 +597,13 @@ router.get(
       const metricsResult = await query<MetricsRow>(
         `
         SELECT
-          COUNT(*) FILTER (WHERE status = 'DISCOVERED')     AS discovered,
-          COUNT(*) FILTER (WHERE status = 'ENRICHED')       AS enriched,
-          COUNT(*) FILTER (WHERE status = 'CONTACTED')      AS contacted,
-          COUNT(*) FILTER (WHERE status = 'REPLIED')        AS replied,
-          COUNT(*) FILTER (WHERE status = 'MEETING_BOOKED') AS meeting_booked,
+          COUNT(*)                               AS discovered,
+          COUNT(*) FILTER (WHERE enriched)       AS enriched,
+          COUNT(*) FILTER (WHERE contacted)      AS contacted,
+          COUNT(*) FILTER (WHERE replied)        AS replied,
+          COUNT(*) FILTER (WHERE meeting_booked) AS meeting_booked,
           0::bigint AS total_messages
-        FROM prospects
+        FROM (${PROSPECT_STAGES}) s
         WHERE campaign_id = $1
         `,
         [id],
@@ -1167,24 +1168,14 @@ router.get(
       const funnelResult = await query(
         `
         SELECT
-          COUNT(*) FILTER (WHERE status = 'DISCOVERED')     AS discovered,
-          COUNT(*) FILTER (WHERE status = 'ENRICHED')       AS enriched,
-          COUNT(*) FILTER (WHERE status = 'CONTACTED')      AS contacted,
-          COUNT(*) FILTER (WHERE status = 'REPLIED')        AS replied,
-          COUNT(*) FILTER (WHERE status = 'MEETING_BOOKED') AS meeting_booked
-        FROM prospects
+          COUNT(*)                               AS discovered,
+          COUNT(*) FILTER (WHERE enriched)       AS enriched,
+          COUNT(*) FILTER (WHERE contacted)      AS contacted,
+          COUNT(*) FILTER (WHERE opened)         AS opened,
+          COUNT(*) FILTER (WHERE replied)        AS replied,
+          COUNT(*) FILTER (WHERE meeting_booked) AS meeting_booked
+        FROM (${PROSPECT_STAGES}) s
         WHERE campaign_id = $1
-        `,
-        [id],
-      );
-
-      const openedResult = await query<{ opened: string }>(
-        `
-        SELECT COUNT(*)::text AS opened
-        FROM messages
-        WHERE campaign_id = $1
-          AND direction = 'outbound'
-          AND status IN ('OPENED','REPLIED')
         `,
         [id],
       );
@@ -1253,10 +1244,7 @@ router.get(
         total > 0 ? Math.round((Number(n) / total) * 1000) / 10 : 0;
 
       return ok(res, {
-        funnel: {
-          ...(funnelResult.rows[0] ?? {}),
-          opened: Number(openedResult.rows[0]?.opened ?? 0),
-        },
+        funnel: funnelResult.rows[0] ?? {},
         channel_breakdown: channelResult.rows,
         pitch_performance: pitchResult.rows,
         pitch_distribution: {

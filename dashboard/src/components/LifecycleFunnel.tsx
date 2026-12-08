@@ -28,17 +28,9 @@ export function LifecycleFunnel(): React.ReactElement {
   const { data, isLoading } = useOverallFunnel();
   const f = (data?.funnel ?? {}) as Record<string, number>;
 
-  // The top-of-funnel is the sum of everyone who was ever discovered.
-  // prospects.status is a single current-state, so a prospect who
-  // REPLIED no longer counts under 'contacted'. To render a true funnel
-  // we accumulate downstream stages into the upstream ones.
+  // Each stage already counts everyone who got at least that far.
   const counts = STAGES.map((s) => Number(f[s.key] ?? 0));
-  // Cumulative-from-the-right so each stage ≥ the next.
-  const cumulative: number[] = [];
-  for (let i = 0; i < counts.length; i++) {
-    cumulative[i] = counts.slice(i).reduce((a, b) => a + b, 0);
-  }
-  const top = cumulative[0] || 1;
+  const top = counts[0] || 1;
 
   return (
     <div className="card">
@@ -53,19 +45,19 @@ export function LifecycleFunnel(): React.ReactElement {
         <div className="text-sm text-muted-foreground py-6 text-center">
           {t('Loading…')}
         </div>
-      ) : cumulative[0] === 0 ? (
+      ) : counts[0] === 0 ? (
         <div className="text-sm text-muted-foreground py-6 text-center">
           {t('No prospects yet — launch a campaign to see the funnel fill.')}
         </div>
       ) : (
         <div className="space-y-2.5">
           {STAGES.map((s, i) => {
-            const value = cumulative[i];
+            const value = counts[i];
             const pct = Math.round((value / top) * 100);
             const convFromPrev =
-              i === 0 || cumulative[i - 1] === 0
+              i === 0 || counts[i - 1] === 0
                 ? null
-                : Math.round((value / cumulative[i - 1]) * 100);
+                : Math.round((value / counts[i - 1]) * 100);
             return (
               <div key={s.key}>
                 <div className="flex items-center justify-between text-xs mb-1">

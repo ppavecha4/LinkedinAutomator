@@ -126,7 +126,10 @@ describeIfDb('answering replies (live DB)', () => {
     expect((await co.agent.post(`/api/inbox/conversations/${c.id}/reply`).send({ body: 'again', draft_id: c.draft })).status).toBe(409);
     const after = await co.agent.get(`/api/inbox/${c.contact}`);
     expect(after.body.data.messages.map((m: { direction: string; delivery: string | null }) => [m.direction, m.delivery]))
-      .toEqual([['inbound', null], ['outbound', 'QUEUED']]);
+      .toEqual([['outbound', 'REPLIED'], ['inbound', null], ['outbound', 'QUEUED']]);
+    // The campaign's own email is there with its subject; the answer appears once, not twice.
+    expect(after.body.data.messages.map((m: { kind: string | null; subject: string | null }) => [m.kind, m.subject]))
+      .toEqual([['campaign', 'Boxes'], [null, null], ['person_reply', null]]);
   });
 
   it('refuses to answer someone who opted out, a paused campaign, or WhatsApp after 24 hours', async () => {
@@ -193,5 +196,39 @@ describeIfDb('answering replies (live DB)', () => {
     mails.length = 0;
     await announceWaitingHandovers();
     expect(mails.filter((m) => m.to.startsWith(`notify.${RUN}`))).toHaveLength(0);
+  });
+
+  it('counts everyone who got that far, whatever their status is now', async () => {
+    const co = await company('funnel');
+    const c = await conversation(co);                             // emailed, then wrote back
+    // Found but never written to: an email still waiting to go does not count as contact.
+    await as(co, async () => {
+      const prospect = (await query<{ id: string }>(
+        `INSERT INTO prospects (campaign_id, company_name, status) VALUES ($1, 'Quiet SA', 'DISCOVERED') RETURNING id`, [c.campaign])).rows[0].id;
+      const contact = (await query<{ id: string }>(
+        `INSERT INTO contacts (prospect_id, campaign_id, full_name) VALUES ($1, $2, 'Quinn') RETURNING id`, [prospect, c.campaign])).rows[0].id;
+      await query(`INSERT INTO messages (contact_id, campaign_id, channel, direction, body, status)
+                   VALUES ($1, $2, 'email', 'outbound', 'not sent yet', 'QUEUED')`, [contact, c.campaign]);
+    });
+
+    const counts = async () => {
+      const list = (await co.agent.get('/api/campaigns')).body.data.find((x: { id: string }) => x.id === c.campaign);
+      const funnel = (await co.agent.get('/api/analytics/funnel')).body.data.funnel;
+      const own = (await co.agent.get(`/api/campaigns/${c.campaign}/analytics`)).body.data.funnel;
+      const table = (await co.agent.get('/api/analytics/campaigns')).body.data.find((x: { id: string }) => x.id === c.campaign);
+      const stages = (f: Record<string, unknown>) => [f.discovered, f.enriched, f.contacted, f.opened, f.replied, f.meeting_booked].map(Number);
+      expect(stages(own)).toEqual(stages(funnel));
+      expect([table.total_prospects, table.contacted, table.replied, table.meetings])
+        .toEqual([list.total_prospects, list.contacted, list.replied, list.meeting_booked]);
+      return stages(funnel);
+    };
+    const prospectIs = (status: string) => as(co, () => query(
+      `UPDATE prospects SET status = $2 WHERE id = (SELECT prospect_id FROM contacts WHERE id = $1)`, [c.contact, status]));
+
+    expect(await counts()).toEqual([2, 1, 1, 1, 1, 0]);           // replied, and still counted as contacted
+    await prospectIs('MEETING_BOOKED');
+    expect(await counts()).toEqual([2, 1, 1, 1, 1, 1]);
+    await prospectIs('UNSUBSCRIBED');                              // opting out later does not undo what happened
+    expect(await counts()).toEqual([2, 1, 1, 1, 1, 0]);
   });
 });

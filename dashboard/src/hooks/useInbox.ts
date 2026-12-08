@@ -42,9 +42,11 @@ export interface InboxThreadMessage {
   body: string;
   channel: 'email' | 'linkedin' | 'whatsapp';
   sent_at: string;
-  /** For our answers: where the send stands, and whether the assistant or a person wrote it. */
+  /** For what we sent: where the send stands, and who wrote it (the campaign, the assistant or a person). */
   delivery: string | null;
-  kind: 'ai_reply' | 'person_reply' | null;
+  kind: 'campaign' | 'ai_reply' | 'person_reply' | null;
+  /** Campaign emails only. */
+  subject: string | null;
 }
 
 export interface ConversationState {

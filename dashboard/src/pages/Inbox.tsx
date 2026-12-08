@@ -31,10 +31,10 @@ const CHANNEL_META: Record<
   whatsapp: { icon: <MessageSquare className="h-3.5 w-3.5" />, label: 'WhatsApp', color: 'text-emerald-500' },
 };
 
-function ChannelChip({ channel }: { channel: string }) {
+function ChannelChip({ channel, onBrand = false }: { channel: string; onBrand?: boolean }) {
   const m = CHANNEL_META[channel] ?? CHANNEL_META.email;
   return (
-    <span className={`inline-flex items-center gap-1 text-[11px] ${m.color}`}>
+    <span className={`inline-flex items-center gap-1 text-[11px] ${onBrand ? 'text-white' : m.color}`}>
       {m.icon} {m.label}
     </span>
   );
@@ -256,15 +256,18 @@ function ThreadView({
                 }`}
               >
                 <div className="flex items-center gap-1.5 mb-0.5 opacity-70 text-[10px]">
-                  <ChannelChip channel={m.channel} />
+                  <ChannelChip channel={m.channel} onBrand={m.direction === 'outbound'} />
                   <span>{formatDateTime(m.sent_at)}</span>
                 </div>
+                {m.subject && (
+                  <div className="mb-1 font-semibold" dir="auto">{m.subject}</div>
+                )}
                 <div className="whitespace-pre-wrap leading-relaxed" dir="auto">
                   {m.body}
                 </div>
                 {m.kind && (
                   <div className="mt-1 text-[10px] opacity-80">
-                    {m.kind === 'ai_reply' ? t('Sent by the assistant') : t('Your team')}{m.delivery ? ` · ${label(m.delivery)}` : ''}
+                    {m.kind === 'campaign' ? t('Campaign message') : m.kind === 'ai_reply' ? t('Sent by the assistant') : t('Your team')}{m.delivery ? ` · ${label(m.delivery)}` : ''}
                   </div>
                 )}
               </div>

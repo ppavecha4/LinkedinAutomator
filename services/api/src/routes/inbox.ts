@@ -153,15 +153,28 @@ router.get(
         return ok(res, { contact: null, messages: [], conversations: [] });
       }
 
+      // Replies and answers live in conversation_messages; the campaign's own messages only in messages.
+      // Both make up the thread, so a person can see what is being answered. Unsent ones stay out.
       const messages = await query(
         `
-        SELECT cm.id, cm.direction, cm.body, cm.channel, cm.sent_at,
-               m.status AS delivery, m.metadata->>'kind' AS kind
+        SELECT cm.id, cm.direction::text AS direction, cm.body, cm.channel::text AS channel, cm.sent_at,
+               m.status AS delivery, m.metadata->>'kind' AS kind, NULL::text AS subject
           FROM conversation_messages cm
           JOIN conversations conv ON conv.id = cm.conversation_id
           LEFT JOIN messages m ON m.id = cm.message_id
          WHERE conv.contact_id = $1
-         ORDER BY cm.sent_at ASC
+        UNION ALL
+        SELECT m.id, m.direction::text, m.body, m.channel::text,
+               COALESCE(m.sent_at, m.operator_sent_at, m.created_at),
+               m.status, 'campaign', m.subject
+          FROM messages m
+         WHERE m.contact_id = $1
+           AND m.direction = 'outbound'
+           AND m.status IN ('SENT','DELIVERED','OPENED','REPLIED','BOUNCED','OPERATOR_SENT')
+           AND NOT EXISTS (SELECT 1 FROM conversation_messages linked
+                             JOIN conversations lc ON lc.id = linked.conversation_id
+                            WHERE lc.contact_id = $1 AND linked.message_id = m.id)
+         ORDER BY sent_at ASC
         `,
         [contactId],
       );
