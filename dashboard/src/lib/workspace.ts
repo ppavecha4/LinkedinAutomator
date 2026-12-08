@@ -87,7 +87,7 @@ export const ACCOUNT_KINDS: AccountKind[] = [
   {
     id: 'email',
     title: t('Email'),
-    subtitle: t('Google Workspace or your own mail server'),
+    subtitle: t('Gmail, Zoho or your company’s own address'),
     why: t('Emails go out from your own mailbox, so replies come back to you.'),
     channel: 'email',
     providers: [
@@ -218,7 +218,9 @@ export const CHANNEL_PROVIDERS: Record<OrgChannel, string[]> = {
 /** The live (not revoked) credential for any of these providers — verified first. */
 export function connectedFor(creds: Credential[] | undefined, providers: string[]): Credential | undefined {
   const live = (creds ?? []).filter((c) => providers.includes(c.provider) && c.has_secret && c.status !== 'REVOKED');
-  return live.find((c) => c.status === 'VERIFIED') ?? live[0];
+  // The newest check wins, as it does when sending (orchestrator db/accounts.py).
+  const verified = live.filter((c) => c.status === 'VERIFIED').sort((a, b) => (b.verified_at ?? '').localeCompare(a.verified_at ?? ''));
+  return verified[0] ?? live[0];
 }
 
 /** A verified account for any of these providers: what campaigns send through. */

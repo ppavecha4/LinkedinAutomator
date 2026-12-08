@@ -15,7 +15,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 
 import { t } from '../../i18n';
-import { type MetaSignupConfig, useConnectMeta, useMetaSignupConfig } from '../../hooks/useMetaSignup';
+import { type MetaSignupConfig, useConnectMeta, useMetaSignupConfig, useSendTestMessage } from '../../hooks/useMetaSignup';
 import { useCredentials, useRemoveCredential } from '../../hooks/useWorkspace';
 import { errorMessage } from '../../lib/authContext';
 import { verifiedFor } from '../../lib/workspace';
@@ -28,7 +28,8 @@ declare global {
   interface Window { FB?: FacebookSdk; fbAsyncInit?: () => void }
 }
 
-const META_ORIGINS = ['https://www.facebook.com', 'https://web.facebook.com'];
+/** Meta's sign-up window reports from facebook.com or one of its subdomains, over HTTPS. */
+const fromMeta = (origin: string): boolean => /^https:\/\/([a-z0-9-]+\.)*facebook\.com$/.test(origin);
 
 function loadFacebookSdk(cfg: MetaSignupConfig): Promise<FacebookSdk> {
   return new Promise((resolve, reject) => {
@@ -45,6 +46,46 @@ function loadFacebookSdk(cfg: MetaSignupConfig): Promise<FacebookSdk> {
     s.onerror = () => reject(new Error(t('Could not load Meta\'s sign-up. An ad blocker may be stopping it.')));
     document.body.appendChild(s);
   });
+}
+
+/** One plain message from the connected number, so the company can see it work. */
+function TestMessage({ number }: { number: string }): React.ReactElement {
+  const send = useSendTestMessage();
+  const [to, setTo] = React.useState('');
+  const [message, setMessage] = React.useState(() => t('Hello from AmiReach. This is a test message.'));
+  const [result, setResult] = React.useState<{ ok: boolean; text: string } | null>(null);
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setResult(null);
+    send.mutate(
+      { to, message },
+      {
+        onSuccess: () => setResult({ ok: true, text: t('Sent. Check the phone.') }),
+        onError: (err) => setResult({ ok: false, text: errorMessage(err, t('Could not send the message.')) }),
+      },
+    );
+  };
+
+  return (
+    <form onSubmit={submit} className="mt-4 space-y-3 rounded-lg border border-border/70 p-3">
+      <p className="text-sm font-medium">{t('Send a test message')}</p>
+      <p className="text-xs text-muted-foreground">
+        {t('First send any message from your phone to {number}. WhatsApp only delivers this to someone who wrote to you in the last 24 hours.', { number })}
+      </p>
+      <label className="label" htmlFor="wa-test-to">{t('Your WhatsApp number')}</label>
+      <input id="wa-test-to" className="input" type="tel" dir="ltr" placeholder="+919876543210" required value={to} onChange={(e) => setTo(e.target.value)} />
+      <label className="label" htmlFor="wa-test-text">{t('Message')}</label>
+      <textarea id="wa-test-text" className="input" rows={2} maxLength={500} required value={message} onChange={(e) => setMessage(e.target.value)} />
+      <button type="submit" className="btn-primary inline-flex items-center gap-2 text-sm" disabled={send.isPending}>
+        {send.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        {t('Send test message')}
+      </button>
+      {result && (
+        <p role="status" className={result.ok ? 'text-sm font-medium text-emerald-600 dark:text-emerald-400' : 'text-sm text-destructive'}>{result.text}</p>
+      )}
+    </form>
+  );
 }
 
 interface SignupIds { waba_id?: string; phone_number_id?: string }
@@ -77,7 +118,7 @@ export function ConnectWhatsApp({ canManage }: { canManage: boolean }): React.Re
 
   React.useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
-      if (!META_ORIGINS.includes(ev.origin)) return;
+      if (!fromMeta(ev.origin)) return;
       let msg: { type?: string; event?: string; data?: SignupIds & { current_step?: string; error_message?: string } };
       try { msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; } catch { return; }
       if (msg?.type !== 'WA_EMBEDDED_SIGNUP') return;
@@ -140,6 +181,7 @@ export function ConnectWhatsApp({ canManage }: { canManage: boolean }): React.Re
                 {t('Connected: {number}', { number: String(metaOf.display_phone_number ?? t('your number')) })}{metaOf.verified_name ? ` (${String(metaOf.verified_name)})` : ''}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{t('Your messages go out from this number, straight through WhatsApp.')}</p>
+              {canManage && <TestMessage number={String(metaOf.display_phone_number ?? t('your number'))} />}
               {canManage && (
                 <button
                   type="button"
@@ -168,7 +210,6 @@ export function ConnectWhatsApp({ canManage }: { canManage: boolean }): React.Re
               ) : (
                 <p className="mt-2 text-xs text-muted-foreground">{t('Ask an owner or admin to connect WhatsApp.')}</p>
               )}
-              <p className="mt-3 text-xs text-muted-foreground">{t('Already use Twilio for WhatsApp? Keep using it with the card below instead.')}</p>
             </>
           )}
           {problem && <p role="alert" className="mt-3 text-sm text-destructive">{problem}</p>}

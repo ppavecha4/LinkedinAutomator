@@ -4,6 +4,9 @@
  *   GET  /api/whatsapp/meta/config    {enabled, app_id?, config_id?, graph_version?}: what the browser needs
  *                                     to open Meta's sign-up window (public values only)
  *   POST /api/whatsapp/meta/connect   {code, waba_id, phone_number_id?}: finish the sign-up (owner, admin)
+ *   POST /api/whatsapp/meta/test-message  {to, message}: one plain message from the connected number, to
+ *                                     check the connection (owner, admin). WhatsApp delivers it only to
+ *                                     someone who wrote to that number in the last 24 hours.
  *
  * The browser opens Meta's window, the company picks or creates its WhatsApp Business account and verifies
  * its number there, and Meta hands back a one-time `code` plus the account and number ids. Here the server
@@ -23,10 +26,11 @@ import { env } from '../env';
 import { assertChannelsAllowed } from '../lib/channels';
 import { ApiError } from '../lib/errors';
 import {
-  exchangeCode, listPhoneNumbers, MetaGraphError, metaSignupEnabled, registerNumber, subscribeApp, type PhoneNumberInfo,
+  exchangeCode, listPhoneNumbers, MetaGraphError, metaSignupEnabled, registerNumber, sendTextMessage, subscribeApp,
+  type PhoneNumberInfo,
 } from '../lib/metaGraph';
 import { ok } from '../lib/response';
-import { aadFor, encryptSecret, vaultKey } from '../lib/vault';
+import { aadFor, decryptSecret, encryptSecret, vaultKey } from '../lib/vault';
 import { logger } from '../logger';
 import { requireRole } from '../middleware/requireRole';
 import { validate } from '../middleware/validate';
@@ -143,6 +147,54 @@ router.post(
       );
       logger.info('whatsapp connected through meta', { org_id: orgId, by: req.user!.id, waba_id: b.waba_id, phone_number_id: chosen.id });
       return ok(res, saved.rows[0]);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+const testBody = z
+  .object({
+    to: z.string().transform((v) => v.replace(/[\s().-]/g, '')).pipe(z.string().regex(/^\+[1-9]\d{7,14}$/, 'Give the number with its country code, e.g. +919876543210.')),
+    message: z.string().trim().min(1).max(500),
+  })
+  .strict();
+
+router.post(
+  '/api/whatsapp/meta/test-message',
+  requireRole('owner', 'admin'),
+  validate({ body: testBody }),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const key = vaultKey();
+      if (!key) throw ApiError.internal('credential vault not configured (CREDENTIALS_KEY)');
+      await assertChannelsAllowed(['whatsapp']);
+      const b = req.validated!.body as z.infer<typeof testBody>;
+      const digitsOnly = b.to.slice(1);
+
+      // Someone who said stop is not messaged, not even as a test.
+      const stopped = await query(
+        `SELECT 1 FROM suppression_list WHERE expires_at IS NULL AND regexp_replace(whatsapp_number, '[^0-9]', '', 'g') = $1 LIMIT 1`,
+        [digitsOnly],
+      );
+      if (stopped.rowCount) throw ApiError.conflict('this person asked not to be contacted');
+
+      const found = await query<{ org_id: string; label: string; meta: Record<string, string>; secret_enc: Buffer }>(
+        `SELECT org_id, label, meta, secret_enc FROM org_credentials
+          WHERE provider = 'whatsapp_meta' AND status = 'VERIFIED' AND secret_enc IS NOT NULL
+          ORDER BY verified_at DESC LIMIT 1`,
+      );
+      const row = found.rows[0];
+      if (!row) throw ApiError.conflict('Connect WhatsApp first.');
+      const secret = decryptSecret(row.secret_enc, aadFor(row.org_id, 'whatsapp_meta', row.label), key);
+      let id: string;
+      try {
+        id = await sendTextMessage(secret.access_token, row.meta.phone_number_id, digitsOnly, b.message);
+      } catch (e) {
+        throw fromMeta(e, 'send the message');
+      }
+      logger.info('whatsapp test message sent', { org_id: row.org_id, by: req.user!.id });
+      return ok(res, { id });
     } catch (err) {
       next(err);
     }

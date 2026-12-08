@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { checkCredential, setCredentialCheckHooks, type SmtpTarget } from '../src/lib/credentialCheck';
+import { checkCredential, imapBusy, setCredentialCheckHooks, type ImapTarget, type SmtpTarget } from '../src/lib/credentialCheck';
 
 const SID = 'AC' + 'a'.repeat(32);
 const respond = (status: number, body: unknown = {}) =>
@@ -72,9 +72,34 @@ describe('twilio', () => {
 describe('email', () => {
   it('google workspace logs in to smtp.gmail.com with the app password', async () => {
     const seen: SmtpTarget[] = [];
-    setCredentialCheckHooks({ smtpVerify: async (t) => { seen.push(t); } });
+    const read: ImapTarget[] = [];
+    setCredentialCheckHooks({ smtpVerify: async (t) => { seen.push(t); }, imapVerify: async (t) => { read.push(t); } });
     expect(await checkCredential('google_workspace', { app_password: 'abcd efgh' }, { email: 'ana@acme.test' })).toEqual({ ok: true });
     expect(seen[0]).toEqual({ host: 'smtp.gmail.com', servername: 'smtp.gmail.com', port: 587, user: 'ana@acme.test', pass: 'abcd efgh' });
+    expect(read[0]).toEqual({ host: 'imap.gmail.com', servername: 'imap.gmail.com', port: 993, user: 'ana@acme.test', pass: 'abcd efgh' });
+  });
+
+  it('tells a busy mailbox from a refused sign-in', () => {
+    expect(imapBusy('a1 NO [UNAVAILABLE] Temporary authentication failure')).toBe(true);
+    expect(imapBusy('a1 NO [ALERT] Too many simultaneous connections')).toBe(true);
+    expect(imapBusy('a1 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)')).toBe(false);
+    expect(imapBusy('a1 NO wrong')).toBe(false);
+  });
+
+  it('a mailbox that sends but cannot be read is not ready', async () => {
+    const meta = { host: 'mail.acme.test', port: 587, username: 'ana', imap_host: 'imap.acme.test' };
+    const refused = () => { throw Object.assign(new Error('no'), { code: 'EAUTH' }); };
+    setCredentialCheckHooks({ resolve: async () => ['93.184.216.34'], smtpVerify: async () => undefined, imapVerify: async () => refused() });
+    expect(await checkCredential('smtp', { password: 'pw' }, meta)).toMatchObject({ ok: false, error: expect.stringMatching(/Turn on IMAP access/) });
+    setCredentialCheckHooks({ resolve: async () => ['93.184.216.34'], smtpVerify: async () => undefined,
+      imapVerify: async () => { throw Object.assign(new Error('x'), { code: 'ETIMEDOUT' }); } });
+    expect(await checkCredential('smtp', { password: 'pw' }, meta)).toMatchObject({ ok: false, transient: true });
+    // A private IMAP address is never connected to.
+    let connected = false;
+    setCredentialCheckHooks({ resolve: async (h) => [h.startsWith('imap') ? '10.0.0.5' : '93.184.216.34'], smtpVerify: async () => undefined,
+      imapVerify: async () => { connected = true; } });
+    expect((await checkCredential('smtp', { password: 'pw' }, meta))?.error).toMatch(/not a public mail server/);
+    expect(connected).toBe(false);
   });
 
   it('a rejected login says to use an app password', async () => {

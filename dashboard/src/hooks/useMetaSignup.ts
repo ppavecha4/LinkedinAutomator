@@ -33,3 +33,10 @@ export function useConnectMeta() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['credentials'] }),
   });
 }
+
+export function useSendTestMessage() {
+  return useMutation({
+    mutationFn: async (b: { to: string; message: string }) =>
+      (await api.post<{ id: string }>('/api/whatsapp/meta/test-message', b)).data,
+  });
+}

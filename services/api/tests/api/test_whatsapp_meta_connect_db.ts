@@ -51,6 +51,7 @@ function fakeGraph(input: URL | string | Request, init?: RequestInit): Promise<R
   if (path === `/${WABA}/phone_numbers`) return Promise.resolve(json(200, { data: scenario.numbers }));
   if (path.endsWith('/register')) return Promise.resolve(scenario.register === 'ok' ? json(200, { success: true }) : json(400, { error: { message: 'Two-step PIN does not match', code: 133005 } }));
   if (path === `/${WABA}/subscribed_apps`) return Promise.resolve(scenario.subscribe === 'ok' ? json(200, { success: true }) : json(400, { error: { message: 'App is not allowed to subscribe', code: 200 } }));
+  if (path === `/${NUMBER}/messages`) return Promise.resolve(json(200, { messages: [{ id: 'wamid.test-1' }] }));
   return Promise.resolve(json(404, { error: { message: `unexpected ${path}` } }));
 }
 
@@ -251,6 +252,30 @@ describeIfDb('connecting WhatsApp through Meta (live DB, simulated Meta)', () =>
     const r2 = await connect(ana);
     expect(r2.body.error.message).toMatch(/reply tracking/);
     expect((await stored()).rows.filter((r) => r.status === 'VERIFIED')).toEqual([]);
+  });
+
+  it('sends a test message from the connected number, but never to someone who said stop', async () => {
+    const test = (to: string) => ana.post('/api/whatsapp/meta/test-message').send({ to, message: 'Hello from AmiReach' });
+    expect((await test('+919876500001')).body.error.message).toBe('Connect WhatsApp first.');
+    expect((await connect(ana)).status).toBe(200);
+    calls.length = 0;
+
+    const sent = await test('+91 98765-00001');
+    expect(sent.body.data).toEqual({ id: 'wamid.test-1' });
+    expect(calls).toEqual([expect.objectContaining({
+      method: 'POST', path: `/${NUMBER}/messages`, auth: `Bearer ${TOKEN}`,
+      body: { messaging_product: 'whatsapp', recipient_type: 'individual', to: '919876500001', type: 'text', text: { body: 'Hello from AmiReach' } },
+    })]);
+
+    calls.length = 0;
+    expect((await test('98765 00001')).status).toBe(400);                              // no country code
+    await inA(() => query(`INSERT INTO suppression_list (whatsapp_number, reason) VALUES ('+91 98765 00002', 'OPT_OUT')`));
+    try {
+      expect((await test('+919876500002')).status).toBe(409);
+      expect(calls).toEqual([]);
+    } finally {
+      await inA(() => query(`DELETE FROM suppression_list`));
+    }
   });
 
   it('rejects malformed requests before calling Meta', async () => {

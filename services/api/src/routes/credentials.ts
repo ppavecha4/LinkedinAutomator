@@ -6,6 +6,8 @@
  *   DELETE /api/credentials/:id        revoke: wipe the secret (owner, admin)
  *   POST   /api/credentials/:id/verify one read-only call to the provider
  *                                       → VERIFIED / FAILED (owner, admin)
+ *   POST   /api/credentials/detect-email who runs this mailbox, and the settings
+ *                                       to sign in with (owner, admin)
  *
  * Secrets are encrypted with lib/vault.ts before the INSERT and are never
  * returned by any endpoint. Row-level security (V17) scopes every query to
@@ -19,6 +21,7 @@ import { z } from 'zod';
 
 import { query } from '../db/client';
 import { assertChannelsAllowed, CHANNEL_PROVIDERS, type Channel } from '../lib/channels';
+import { detectMailbox } from '../lib/emailProviders';
 import { ApiError } from '../lib/errors';
 import { ok } from '../lib/response';
 import { CHECKABLE, checkCredential } from '../lib/credentialCheck';
@@ -40,6 +43,7 @@ const NOT_CONNECTABLE_BY_HAND: Record<string, string> = {
   whatsapp_meta: 'use the "Connect WhatsApp" button: it links your WhatsApp number through Meta, so there is nothing to paste',
 };
 
+const MAILBOXES = ['google_workspace', 'smtp'];
 const PUBLIC_COLUMNS = `id, provider, label, meta, status, verified_at,
   last_checked_at, last_error, created_at, updated_at,
   (secret_enc IS NOT NULL) AS has_secret`;
@@ -108,6 +112,22 @@ router.get('/api/credentials', async (_req: Request, res: Response, next: NextFu
     next(err);
   }
 });
+
+const detectBody = z.object({ email: z.string().trim().toLowerCase().email('Give your email address.').max(254) }).strict();
+
+router.post(
+  '/api/credentials/detect-email',
+  requireRole('owner', 'admin'),
+  validate({ body: detectBody }),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { email } = req.validated!.body as z.infer<typeof detectBody>;
+      return ok(res, await detectMailbox(email));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 router.put(
   '/api/credentials/:provider',
@@ -221,6 +241,15 @@ router.post(
         [id, result.ok ? 'VERIFIED' : 'FAILED', result.ok ? null : (result.error ?? 'check failed').slice(0, 500)],
       );
       if ((r.rowCount ?? 0) === 0) throw ApiError.conflict('this account changed while it was being checked; try again');
+      // One mailbox per company: the one just checked replaces any other, so the daily re-check cannot
+      // move sending back to an old one (the sender takes the most recently verified).
+      if (result.ok && MAILBOXES.includes(row.provider)) {
+        await query(
+          `UPDATE org_credentials SET secret_enc = NULL, status = 'REVOKED', updated_at = now()
+            WHERE provider = ANY($1::text[]) AND label = $2 AND id <> $3 AND secret_enc IS NOT NULL`,
+          [MAILBOXES, row.label, id],
+        );
+      }
       return ok(res, r.rows[0]);
     } catch (err) {
       next(err);

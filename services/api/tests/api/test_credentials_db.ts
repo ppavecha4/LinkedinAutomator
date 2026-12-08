@@ -123,6 +123,35 @@ describeIfDb('credential vault (live DB)', () => {
     }
   });
 
+  it('a newly checked mailbox replaces the old one; one that fails the check leaves it alone', async () => {
+    env.authMode = 'bypass';
+    env.credentialsKey = KEY_B64;
+    const app = buildApp();
+    const connect = async (provider: string, secret: object, meta: object) => {
+      const saved = await request(app).put(`/api/credentials/${provider}`).send({ label: 'vault-test', secret, meta });
+      return (await request(app).post(`/api/credentials/${saved.body.data.id}/verify`)).body.data;
+    };
+    const live = async () => (await request(app).get('/api/credentials')).body.data
+      .filter((c: { label: string; provider: string; has_secret: boolean }) =>
+        c.label === 'vault-test' && ['google_workspace', 'smtp'].includes(c.provider) && c.has_secret)
+      .map((c: { provider: string }) => c.provider);
+    const smtp = { from_email: 'ana@acme.test', host: 'smtp.acme.test', port: 465, username: 'ana@acme.test' };
+    try {
+      setCredentialCheckHooks({
+        resolve: async () => ['93.184.216.34'],
+        smtpVerify: async (target) => { if (target.pass === 'wrong') throw Object.assign(new Error('no'), { code: 'EAUTH' }); },
+        imapVerify: async () => {},
+      });
+      expect(await connect('google_workspace', { app_password: 'first' }, { email: 'ana@gmail.com' })).toMatchObject({ status: 'VERIFIED' });
+      expect(await connect('smtp', { password: 'wrong' }, smtp)).toMatchObject({ status: 'FAILED' });
+      expect((await live()).sort()).toEqual(['google_workspace', 'smtp']);
+      expect(await connect('smtp', { password: 'right' }, smtp)).toMatchObject({ status: 'VERIFIED' });
+      expect(await live()).toEqual(['smtp']);
+    } finally {
+      setCredentialCheckHooks({});
+    }
+  });
+
   it('re-saving resets verification; revoking wipes the secret', async () => {
     env.authMode = 'bypass';
     env.credentialsKey = KEY_B64;

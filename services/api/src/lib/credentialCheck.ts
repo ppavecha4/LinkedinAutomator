@@ -5,12 +5,14 @@
  *   anthropic         GET /v1/models               (API key accepted?)
  *   apollo            GET /v1/auth/health          (is_logged_in)
  *   twilio            GET /Accounts/{sid}.json     (SID + token, account active)
- *   google_workspace  SMTP login, smtp.gmail.com:587 STARTTLS
+ *   google_workspace  SMTP login, smtp.gmail.com:587 STARTTLS, then IMAP
+ *                     login (replies and opt-outs are read from the mailbox)
  *   smtp              SMTP login to the customer's server — only after its
  *                     name resolves exclusively to public addresses, and the
  *                     connection goes to the address we checked (no DNS
  *                     rebinding between check and connect). Ports 25, 465,
- *                     587, 2525 only.
+ *                     587, 2525 only. Then the same for its IMAP server
+ *                     (port 993), when one is given.
  *
  * Nothing is sent. Error text shown to the customer never includes the
  * secret. Tests replace the network with setCredentialCheckHooks().
@@ -18,6 +20,7 @@
 
 import { lookup } from 'dns/promises';
 import nodemailer from 'nodemailer';
+import { connect as tlsConnect } from 'tls';
 
 import { isPrivateAddress } from './websiteReader';
 
@@ -42,10 +45,77 @@ export interface SmtpTarget {
   pass: string;
 }
 
+export interface ImapTarget {
+  host: string;
+  servername: string;
+  port: number;
+  user: string;
+  pass: string;
+}
+
 interface Hooks {
   fetch: typeof fetch;
   resolve: (host: string) => Promise<string[]>;
   smtpVerify: (t: SmtpTarget) => Promise<void>;
+  imapVerify: (t: ImapTarget) => Promise<void>;
+}
+
+/** A busy server says nothing about the password: the daily re-check must not switch sending off. */
+export function imapBusy(answer: string): boolean {
+  return /^a1 NO .*(\[(UNAVAILABLE|LIMIT|INUSE|SERVERBUG)\]|too many|try again|temporar)/i.test(answer);
+}
+
+/**
+ * Sign in to a mailbox over IMAP (TLS) and leave. The name and password go as IMAP "literals" (a byte
+ * count, then the bytes), so no character in them can be read as part of the command.
+ */
+export function imapLogin(t: ImapTarget): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const user = Buffer.from(t.user, 'utf8');
+    const pass = Buffer.from(t.pass, 'utf8');
+    const socket = tlsConnect({ host: t.host, port: t.port, servername: t.servername });
+    let buffer = '';
+    let step = 0;
+    let settled = false;
+    const finish = (error?: Error & { code?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!error) socket.end('a2 LOGOUT\r\n');
+      socket.destroySoon();
+      if (error) reject(error); else resolve();
+    };
+    const fail = (code: string, message: string) => finish(Object.assign(new Error(message), { code }));
+    const timer = setTimeout(() => fail('ETIMEDOUT', 'the mail server did not answer'), 15_000);
+    socket.on('error', (e) => fail('ECONNECTION', e.message));
+    socket.on('close', () => fail('ECONNECTION', 'the mail server closed the connection'));
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      if (buffer.length > 65_536) return fail('ECONNECTION', 'unexpected answer from the mail server');
+      let end: number;
+      while (!settled && (end = buffer.indexOf('\r\n')) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (step === 0) {
+          if (!/^\* OK/i.test(line)) return fail('ECONNECTION', 'the mail server refused the connection');
+          socket.write(`a1 LOGIN {${user.length}}\r\n`);
+          step = 1;
+        } else if (/^a1 OK/i.test(line)) {
+          finish();
+        } else if (imapBusy(line)) {
+          fail('ECONNECTION', 'the mail server is busy');
+        } else if (/^a1 (NO|BAD)/i.test(line)) {
+          fail('EAUTH', 'the mail server rejected the sign-in');
+        } else if (line.startsWith('+') && step === 1) {
+          socket.write(Buffer.concat([user, Buffer.from(` {${pass.length}}\r\n`)]));
+          step = 2;
+        } else if (line.startsWith('+') && step === 2) {
+          socket.write(Buffer.concat([pass, Buffer.from('\r\n')]));
+          step = 3;
+        }
+      }
+    });
+  });
 }
 
 const defaults: Hooks = {
@@ -69,6 +139,7 @@ const defaults: Hooks = {
       transport.close();
     }
   },
+  imapVerify: imapLogin,
 };
 let hooks: Hooks = defaults;
 
@@ -200,7 +271,6 @@ async function checkSmtp(provider: string, secret: Strings, meta: Meta): Promise
   }
   try {
     await hooks.smtpVerify(target);
-    return { ok: true };
   } catch (e) {
     const err = e as { responseCode?: number; code?: string; message?: string };
     if (err.responseCode === 535 || err.code === 'EAUTH') {
@@ -215,6 +285,37 @@ async function checkSmtp(provider: string, secret: Strings, meta: Meta): Promise
       return { ok: false, error: 'Could not reach the mail server on that port.', transient: true };
     }
     return { ok: false, error: clean(`The mail server said: ${err.message ?? 'unknown error'}`, secret) };
+  }
+  return checkImap(provider, target, meta);
+}
+
+/** Replies and opt-outs are read from the mailbox, so an account that sends must also be readable. */
+async function checkImap(provider: string, smtp: SmtpTarget, meta: Meta): Promise<CheckResult> {
+  let target: ImapTarget;
+  if (provider === 'google_workspace') {
+    target = { host: 'imap.gmail.com', servername: 'imap.gmail.com', port: 993, user: smtp.user, pass: smtp.pass };
+  } else {
+    const host = str(meta.imap_host).toLowerCase().replace(/\.$/, '');
+    if (!host) return { ok: true }; // no reply reading asked for: the form says what that means
+    if (!HOSTNAME.test(host)) return { ok: false, error: 'Give the IMAP server as a name, e.g. imap.yourprovider.com.' };
+    if (Number(str(meta.imap_port) || 993) !== 993) return { ok: false, error: 'The IMAP server must use port 993.' };
+    let ips: string[];
+    try {
+      ips = await hooks.resolve(host);
+    } catch {
+      return { ok: false, error: `Could not find the mail server ${host}.`, transient: true };
+    }
+    if (!ips.length || ips.some(isPrivateAddress)) return { ok: false, error: `${host} is not a public mail server.` };
+    target = { host: ips[0], servername: host, port: 993, user: smtp.user, pass: smtp.pass };
+  }
+  try {
+    await hooks.imapVerify(target);
+    return { ok: true };
+  } catch (e) {
+    if ((e as { code?: string }).code === 'EAUTH') {
+      return { ok: false, error: 'Sending works, but the mailbox refused the sign-in for reading replies. Turn on IMAP access in your mail settings, then check again.' };
+    }
+    return { ok: false, error: 'Sending works, but the mailbox could not be reached to read replies.', transient: true };
   }
 }
 

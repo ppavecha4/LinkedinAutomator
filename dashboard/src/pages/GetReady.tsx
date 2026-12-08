@@ -21,13 +21,10 @@ const LINK = 'font-medium text-primary underline';
 /** Plain-words help for the two steps that need something from outside this app. */
 const HELP: Partial<Record<SetupStep['id'], { summary: string; steps: React.ReactNode[] }>> = {
   email: {
-    summary: t('How do I get an app password?'),
+    summary: t('What will I need?'),
     steps: [
-      t('Turn on 2-Step Verification for the Google account that will send (Google Account › Security).'),
-      rich('Open <google>myaccount.google.com/apppasswords</google>, create an app password and copy the 16 characters.', {
-        google: (words) => <a className={LINK} href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">{words}</a>,
-      }),
-      t('Choose “Connect email” and paste your email address and that app password. If you use another email provider, pick “Other mail server” there.'),
+      t('Choose “Connect email” and type your address. The next screen shows the exact steps for your mail provider.'),
+      t('Google and Yahoo need an app password: a separate password you create for apps like this one.'),
       t('If Google says app passwords are not available, your Workspace admin has turned them off: ask them to allow it, or use another mailbox.'),
     ],
   },
@@ -101,7 +98,8 @@ export default function GetReady(): React.ReactElement {
 }
 
 function StepCard({ step, index, primary }: { step: SetupStep; index: number; primary: boolean }): React.ReactElement {
-  const help = HELP[step.id];
+  // The Twilio instructions do not apply when the button leads to one-click WhatsApp.
+  const help = step.action?.to.endsWith('#whatsapp-connect') ? undefined : HELP[step.id];
   const active = step.state === 'todo';
   return (
     <li className={cn('glass rounded-2xl p-5', primary && 'ring-2 ring-primary/50', step.state === 'blocked' && 'opacity-70')}>

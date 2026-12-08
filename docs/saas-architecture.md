@@ -1603,10 +1603,12 @@ Nothing sends through Meta yet (10.3 templates, 10.4 sending, 10.5 webhooks).
   settings on for real customers before those slices land. (Production: leave the three settings empty.)
 - **Why V36.** Registering a number again from here could disturb another company's sending, so the owner
   lookup runs before any call to Meta. Slice 10.5 routes Meta's webhooks with the same function.
-- **Your side (Meta dashboard).** Add the WhatsApp product to the app; create an Embedded Signup
-  configuration (copy its id); add the dashboard's address (`https://sales.appsontechnologies.com`) to the
-  app's allowed domains / JavaScript SDK settings. Tech Provider enrollment and App Review are still needed
-  before other companies can connect.
+- **Your side (Meta dashboard).** Add the WhatsApp use case to the app. Under Facebook Login for Business >
+  Settings switch on the OAuth and JavaScript SDK toggles and add `https://app.amireach.com` to Allowed
+  domains and Valid OAuth redirect URIs. Create a new configuration there with the WhatsApp Embedded Signup
+  variation (that makes it v4; do not choose v5, which no longer returns `waba_id`) and copy its id. Business
+  verification and App Review are still needed before other companies can connect.
+  <https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation>
 - Tests: API `test_whatsapp_meta_connect_db.ts` (15: the Graph client, off switch, happy path with the
   exact Graph calls and the encrypted vault, ownership, errors, nothing stored on failure). The dashboard
   card was checked in a browser in its states (off, ready, working, connected).
@@ -1718,8 +1720,9 @@ Meta, so sending through Meta can be switched on.
 1. Deploy 10.2-10.5 (migrations V36-V38).
 2. In `.env`: `META_APP_ID`, `META_APP_SECRET`, `META_ES_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN`; restart
    api and orchestrator. Leave `META_WHATSAPP_SENDING` empty.
-3. In Meta's dashboard: App > WhatsApp > Configuration: callback `https://sales.appsontechnologies.com/webhooks/meta/whatsapp`,
-   the verify token, and subscribe to `messages`, `message_template_status_update` and `user_preferences`.
+3. In Meta's dashboard: App > WhatsApp > Configuration: callback `https://app.amireach.com/webhooks/meta/whatsapp`,
+   the verify token, and subscribe to `messages`, `message_template_status_update`, `user_preferences` and
+   `account_update` (Meta requires it for Embedded Signup; we accept and ignore it).
 4. Connect a test number with the button, write and submit templates, then message the number from your phone
    and check the reply appears in the inbox; send STOP and check the number is suppressed.
 5. Only then set `META_WHATSAPP_SENDING=true` and restart the orchestrator.
@@ -1798,3 +1801,25 @@ person sends it), `auto`, or `off`.
 - Companies are emailed (owners and admins, English) when conversations start waiting
   (`api/src/lib/replyHandover.ts`).
 - Replies are read for email (IMAP) and WhatsApp. Voice and LinkedIn are not answered.
+
+## Connecting email and WhatsApp (2026-12-08)
+
+- **Email in two steps** (`dashboard/src/components/email/ConnectEmail.tsx`): type the address, follow the
+  provider's one to three instructions, paste one password. `POST /api/credentials/detect-email` works
+  out the provider and server settings from the address, using MX records for a company's own domain
+  (`api/src/lib/emailProviders.ts`). Only DNS is asked. Anything not recognised goes to the full SMTP form.
+- **The check covers reading too.** An account is VERIFIED only if it can send (SMTP) and, when an IMAP
+  server is given, sign in to read replies and opt-outs. A busy server is not counted as a refusal, so the
+  daily re-check does not switch sending off for it.
+- **One mailbox per company.** A newly verified mailbox replaces the other one (its saved password is
+  destroyed). Both senders and re-checks go by `verified_at`, so two live mailboxes could swap places.
+- **Microsoft 365 / Outlook cannot be connected yet.** Microsoft no longer accepts passwords for IMAP and is
+  switching them off for SMTP; it needs "Sign in with Microsoft" (OAuth), not built.
+  <https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835>
+- **No one-click Google.** Reading replies needs restricted Gmail scopes: Google's verification plus a
+  yearly security assessment. App passwords are the supported route for now.
+- **WhatsApp.** With Meta's app settings present, the one-click card is the way in and the Twilio form is
+  folded away (open it for AI phone calls). Without them, only the Twilio form shows. Next, once the Meta
+  app is approved: Embedded Signup v4 configuration, and "coexistence" so a business keeps using its number
+  in the WhatsApp Business app.
+  <https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions>

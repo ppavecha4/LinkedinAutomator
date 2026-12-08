@@ -109,6 +109,19 @@ export async function subscribeApp(token: string, wabaId: string): Promise<void>
   await graph('POST', `/${wabaId}/subscribed_apps`, { token });
 }
 
+// ── A plain message (the "send a test message" box) ──
+
+/** WhatsApp delivers it only if that person wrote to this number in the last 24 hours. Returns Meta's id. */
+export async function sendTextMessage(token: string, phoneNumberId: string, to: string, text: string): Promise<string> {
+  const d = await graph('POST', `/${phoneNumberId}/messages`, {
+    token,
+    body: { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { body: text } },
+  });
+  const id = Array.isArray(d.messages) ? String((d.messages[0] as { id?: unknown })?.id ?? '') : '';
+  if (!id) throw new MetaGraphError('Meta did not accept the message: try again.', 502, undefined, true);
+  return id;
+}
+
 // ── Message templates (slice 10.3) ──
 
 export interface CreatedTemplate { id: string; status: string }

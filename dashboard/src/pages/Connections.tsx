@@ -16,6 +16,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { t, tServer } from '../i18n';
+import { ConnectEmail } from '../components/email/ConnectEmail';
 import { CountrySelect, Field } from '../components/profile/fields';
 import { ConnectWhatsApp } from '../components/whatsapp/ConnectWhatsApp';
 import { WhatsAppMessages } from '../components/whatsapp/WhatsAppMessages';
@@ -29,6 +30,7 @@ import {
 } from '../components/ui/dialog';
 import { PageHeader } from '../components/ui/page-header';
 import { Progress } from '../components/ui/progress';
+import { useMetaSignupConfig } from '../hooks/useMetaSignup';
 import {
   useCredentials,
   useOrganization,
@@ -56,6 +58,9 @@ export default function Connections(): React.ReactElement {
   const creds = useCredentials();
   const { user } = useAuth();
   const canManage = !user?.role || user.role === 'owner' || user.role === 'admin';
+  // With one-click WhatsApp on offer, the Twilio form is folded away unless this company already uses it.
+  const metaSignup = useMetaSignupConfig();
+  const foldTwilio = !org.data?.operator && !!metaSignup.data?.enabled && !connectedFor(creds.data, ['twilio']);
 
   // Deep links from "Get ready to send": ?connect=<provider> opens that account's dialog, #id scrolls to a section.
   const [params, setParams] = useSearchParams();
@@ -90,13 +95,11 @@ export default function Connections(): React.ReactElement {
           <div className="space-y-4">
             {org.data?.operator && (
               <p className="rounded-xl border border-primary/30 bg-primary/10 p-4 text-sm">
-                {t('This is the operator workspace: it runs on the keys in the server\'s environment file. Accounts saved here are stored but not used.')}
+                {t('This is the operator workspace: its campaigns send with the settings on the server, not with the accounts saved here.')}
               </p>
             )}
-            {kinds.map((k) => (
-              <React.Fragment key={k.id}>
-                {/* One-click WhatsApp through Meta (slice 10.2): hidden until the server has Meta's app settings. */}
-                {k.id === 'whatsapp' && !org.data?.operator && <ConnectWhatsApp canManage={canManage} />}
+            {kinds.map((k) => {
+              const card = (
                 <AccountCard
                   kind={k}
                   creds={creds.data ?? []}
@@ -104,10 +107,25 @@ export default function Connections(): React.ReactElement {
                   autoOpen={!!connectParam && k.providers.some((p) => p.id === connectParam)}
                   onAutoOpened={() => setParams((p) => { p.delete('connect'); return p; }, { replace: true })}
                 />
-                {/* The AI writes the WhatsApp templates and gets them approved (slice 9.1). */}
-                {k.id === 'whatsapp' && !org.data?.operator && <WhatsAppMessages canManage={canManage} />}
-              </React.Fragment>
-            ))}
+              );
+              if (k.id !== 'whatsapp') return <React.Fragment key={k.id}>{card}</React.Fragment>;
+              return (
+                <React.Fragment key={k.id}>
+                  {/* One-click WhatsApp through Meta (slice 10.2): hidden until the server has Meta's app settings. */}
+                  {/* Also in the operator workspace, so the operator can try the connection and its test message. */}
+                  <ConnectWhatsApp canManage={canManage} />
+                  {/* Same elements either way, so an open dialog survives the first Twilio save. */}
+                  <details open={foldTwilio ? undefined : true}>
+                    <summary className={foldTwilio ? 'cursor-pointer text-sm text-muted-foreground hover:text-foreground' : 'hidden'}>
+                      {t('Use Twilio instead (also needed for AI phone calls)')}
+                    </summary>
+                    <div className={cn(foldTwilio && 'mt-3')}>{card}</div>
+                  </details>
+                  {/* The AI writes the WhatsApp templates and gets them approved (slice 9.1). */}
+                  {!org.data?.operator && <WhatsAppMessages canManage={canManage} />}
+                </React.Fragment>
+              );
+            })}
             {!canManage && (
               <p className="text-xs text-muted-foreground">{t('Only owners and admins can connect or change accounts.')}</p>
             )}
@@ -154,6 +172,9 @@ function AccountCard({ kind, creds, canManage, autoOpen = false, onAutoOpened }:
   const cred = connectedFor(creds, kind.providers.map((p) => p.id));
   const provider = cred ? kind.providers.find((p) => p.id === cred.provider) : undefined;
   const [open, setOpen] = React.useState(false);
+  // Email opens the two-step screen; "enter the settings myself" switches to the full form.
+  const [manual, setManual] = React.useState<StartWith>();
+  const close = () => { setOpen(false); setManual(undefined); };
   React.useEffect(() => {
     if (autoOpen && canManage && !kind.comingSoon) { setOpen(true); onAutoOpened?.(); }
   }, [autoOpen, canManage, kind.comingSoon, onAutoOpened]);
@@ -214,7 +235,19 @@ function AccountCard({ kind, creds, canManage, autoOpen = false, onAutoOpened }:
         </div>
       )}
 
-      {open && <ConnectDialog kind={kind} current={cred} onClose={() => setOpen(false)} />}
+      {open && (kind.id === 'email' && !manual ? (
+        <ConnectEmail
+          current={cred}
+          onClose={close}
+          // The same mailbox as saved keeps its saved settings, e.g. a username that is not the address.
+          onManual={(address) => setManual({
+            provider: 'smtp',
+            values: cred?.provider === 'smtp' && cred.meta.from_email === address ? {} : { from_email: address, username: address },
+          })}
+        />
+      ) : (
+        <ConnectDialog kind={kind} current={cred} startWith={manual} onClose={close} />
+      ))}
 
       <Dialog open={confirmRemove} onOpenChange={setConfirmRemove}>
         <DialogContent>
@@ -250,8 +283,13 @@ function AccountCard({ kind, creds, canManage, autoOpen = false, onAutoOpened }:
   );
 }
 
-function ConnectDialog({ kind, current, onClose }: { kind: AccountKind; current: Credential | undefined; onClose: () => void }): React.ReactElement {
-  const [providerId, setProviderId] = React.useState(current?.provider ?? kind.providers[0].id);
+/** What the form opens with, when something is already known. */
+interface StartWith { provider: string; values: Record<string, string> }
+
+function ConnectDialog({ kind, current, startWith, onClose }: {
+  kind: AccountKind; current: Credential | undefined; startWith?: StartWith; onClose: () => void;
+}): React.ReactElement {
+  const [providerId, setProviderId] = React.useState(startWith?.provider ?? current?.provider ?? kind.providers[0].id);
   const provider = kind.providers.find((p) => p.id === providerId) as Provider;
   const [values, setValues] = React.useState<Record<string, string>>(() => {
     const v: Record<string, string> = {};
@@ -267,7 +305,7 @@ function ConnectDialog({ kind, current, onClose }: { kind: AccountKind; current:
           .join(', ');
       }
     }
-    return v;
+    return { ...v, ...startWith?.values };
   });
   const [error, setError] = React.useState<string | null>(null);
   const save = useSaveCredential();
