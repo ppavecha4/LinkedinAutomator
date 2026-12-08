@@ -151,7 +151,7 @@ export const ACCOUNT_KINDS: AccountKind[] = [
     id: 'voice',
     title: t('AI phone calls'),
     subtitle: t('An ElevenLabs voice and a Twilio number'),
-    why: t('An automated assistant calls people who agreed to calls or replied to you. It needs a voice (ElevenLabs), a phone number for calls (in your Twilio account, under WhatsApp above) and your AI key (below).'),
+    why: t('An automated assistant calls people who agreed to calls or replied to you. It needs a voice (ElevenLabs), a phone number for calls (in your Twilio account) and your AI key (below).'),
     channel: 'voice',
     providers: [
       {

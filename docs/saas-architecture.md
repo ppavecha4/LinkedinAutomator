@@ -1818,8 +1818,9 @@ person sends it), `auto`, or `off`.
   <https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835>
 - **No one-click Google.** Reading replies needs restricted Gmail scopes: Google's verification plus a
   yearly security assessment. App passwords are the supported route for now.
-- **WhatsApp.** With Meta's app settings present, the one-click card is the way in and the Twilio form is
-  folded away (open it for AI phone calls). Without them, only the Twilio form shows. Next, once the Meta
+- **WhatsApp.** With Meta's app settings present, the one-click card is the way in and the Twilio card is
+  left out, unless the company already uses Twilio or asks for it from the AI phone calls card (calls need a
+  Twilio number). Without them, only the Twilio form shows. Next, once the Meta
   app is approved: Embedded Signup v4 configuration, and "coexistence" so a business keeps using its number
   in the WhatsApp Business app.
   <https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions>

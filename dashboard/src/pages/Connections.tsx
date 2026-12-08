@@ -58,14 +58,18 @@ export default function Connections(): React.ReactElement {
   const creds = useCredentials();
   const { user } = useAuth();
   const canManage = !user?.role || user.role === 'owner' || user.role === 'admin';
-  // With one-click WhatsApp on offer, the Twilio form is folded away unless this company already uses it.
   const metaSignup = useMetaSignupConfig();
-  const foldTwilio = !org.data?.operator && !!metaSignup.data?.enabled && !connectedFor(creds.data, ['twilio']);
 
   // Deep links from "Get ready to send": ?connect=<provider> opens that account's dialog, #id scrolls to a section.
   const [params, setParams] = useSearchParams();
   const connectParam = params.get('connect');
   const { hash } = useLocation();
+  // With one-click WhatsApp on offer, the Twilio card is left out. It stays for a company that already uses
+  // Twilio, and opens on request (?connect=twilio), because AI phone calls need a Twilio number.
+  const [twilioAsked, setTwilioAsked] = React.useState(false);
+  React.useEffect(() => { if (connectParam === 'twilio') setTwilioAsked(true); }, [connectParam]);
+  const showTwilio = !metaSignup.isLoading
+    && (!metaSignup.data?.enabled || !!connectedFor(creds.data, ['twilio']) || twilioAsked || connectParam === 'twilio');
   const loaded = !org.isLoading && !creds.isLoading;
   React.useEffect(() => {
     if (loaded && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -108,19 +112,27 @@ export default function Connections(): React.ReactElement {
                   onAutoOpened={() => setParams((p) => { p.delete('connect'); return p; }, { replace: true })}
                 />
               );
+              if (k.id === 'voice' && !showTwilio && canManage) {
+                return (
+                  <React.Fragment key={k.id}>
+                    {card}
+                    <button
+                      type="button"
+                      className="text-sm text-muted-foreground underline hover:text-foreground"
+                      onClick={() => setParams((p) => { p.set('connect', 'twilio'); return p; }, { replace: true })}
+                    >
+                      {t('Add the Twilio number for calls')}
+                    </button>
+                  </React.Fragment>
+                );
+              }
               if (k.id !== 'whatsapp') return <React.Fragment key={k.id}>{card}</React.Fragment>;
               return (
                 <React.Fragment key={k.id}>
                   {/* One-click WhatsApp through Meta (slice 10.2): hidden until the server has Meta's app settings. */}
                   {/* Also in the operator workspace, so the operator can try the connection and its test message. */}
                   <ConnectWhatsApp canManage={canManage} />
-                  {/* Same elements either way, so an open dialog survives the first Twilio save. */}
-                  <details open={foldTwilio ? undefined : true}>
-                    <summary className={foldTwilio ? 'cursor-pointer text-sm text-muted-foreground hover:text-foreground' : 'hidden'}>
-                      {t('Use Twilio instead (also needed for AI phone calls)')}
-                    </summary>
-                    <div className={cn(foldTwilio && 'mt-3')}>{card}</div>
-                  </details>
+                  {showTwilio && card}
                   {/* The AI writes the WhatsApp templates and gets them approved (slice 9.1). */}
                   {!org.data?.operator && <WhatsAppMessages canManage={canManage} />}
                 </React.Fragment>
